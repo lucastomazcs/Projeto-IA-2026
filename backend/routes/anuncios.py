@@ -1,4 +1,5 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
+from typing import Literal
 
 from backend.services.anuncios_service import (
     listar_anuncios,
@@ -7,7 +8,8 @@ from backend.services.anuncios_service import (
 )
 
 from backend.services.comparacao_service import comparar_precos
-from backend.product_matching import match_product
+from backend.product_matching import MatchingModelError, match_product
+from backend.input_params import CATEGORIES
 
 
 # Agrupa as rotas relacionadas aos anúncios
@@ -56,12 +58,19 @@ def filtrar(
 
 @router.get("/equivalentes")
 def equivalentes(
-    produto: str,
+    produto: str = Query(min_length=2, max_length=240),
     categoria: str | None = None,
-    condicao: str = "Novo",
+    condicao: Literal["Novo", "Usado"] = "Novo",
 ):
     """Localiza e ranqueia anúncios equivalentes pelo catálogo local."""
-    resultado = match_product(produto, categoria or "", condicao)
+    if categoria and categoria not in CATEGORIES:
+        raise HTTPException(status_code=422, detail="Categoria inválida.")
+    try:
+        resultado = match_product(produto, categoria or "", condicao)
+    except MatchingModelError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if resultado["product"] is None:
         raise HTTPException(status_code=404, detail=resultado["reason"])
     return resultado

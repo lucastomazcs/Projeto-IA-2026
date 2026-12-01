@@ -81,7 +81,10 @@ def _load_model():
     try:
         from sentence_transformers import SentenceTransformer
 
-        return SentenceTransformer(MODEL_NAME, device="cpu")
+        try:
+            return SentenceTransformer(MODEL_NAME, device="cpu", local_files_only=True)
+        except OSError:
+            return SentenceTransformer(MODEL_NAME, device="cpu")
     except Exception as exc:  # surface model download, cache, and dependency errors clearly
         raise MatchingModelError(
             f"Não foi possível carregar {MODEL_NAME}. Confira as dependências e a conexão inicial."
@@ -105,6 +108,18 @@ def _encoded_ads() -> np.ndarray:
         raise
     except Exception as exc:
         raise MatchingModelError("Falha ao gerar embeddings para os anúncios do catálogo.") from exc
+
+
+@lru_cache(maxsize=1)
+def _encoded_catalog() -> np.ndarray:
+    """Second semantic index for explaining and ranking product alternatives."""
+    rows = _read_csv(CATALOG_PATH)
+    texts = [f'{row["categoria"]} {row["marca"]} {row["modelo"]}' for row in rows]
+    try:
+        return np.asarray(_load_model().encode(texts, convert_to_numpy=True, normalize_embeddings=True,
+                                               show_progress_bar=False), dtype=np.float32)
+    except Exception as exc:
+        raise MatchingModelError("Falha ao comparar a descrição com os modelos do catálogo.") from exc
 
 
 def _metrics(labels: list[int], predictions: list[int]) -> dict:
@@ -166,12 +181,22 @@ def technical_incompatibility(title_1: str, title_2: str) -> bool:
     if codes_1 and codes_2 and codes_1.isdisjoint(codes_2):
         return True
 
+    # Explicit model numbers must agree even for codes outside the original aliases.
+    def model_numbers(title: str) -> set[str]:
+        words = normalize_words(title)
+        words = re.sub(r"\b\d+\s*(?:GB|TB)\b", " ", words)
+        return set(re.findall(r"\b(?:[A-Z]+\d+[A-Z0-9]*|\d+[A-Z]+|\d+)\b", words))
+
+    numbers_1, numbers_2 = model_numbers(title_1), model_numbers(title_2)
+    if numbers_1 and numbers_2 and not (numbers_1 <= numbers_2 or numbers_2 <= numbers_1) and not (codes_1 & codes_2):
+        return True
+
     for extractor in (_extract_capacities, _extract_processors):
         values_1, values_2 = extractor(title_1), extractor(title_2)
         if values_1 and values_2 and values_1 != values_2:
             return True
 
-    for terms in (KNOWN_BRANDS, KNOWN_LINES):
+    for terms in (KNOWN_BRANDS, KNOWN_LINES, ("FE", "PRO")):
         term_1 = _extract_known_term(title_1, terms)
         term_2 = _extract_known_term(title_2, terms)
         if term_1 and term_2 and term_1 != term_2:
@@ -187,6 +212,27 @@ def classify_pair(title_1: str, title_2: str, similarity: float, threshold: floa
     if codes_1 & codes_2:
         return 1
     return int(float(similarity) >= threshold)
+
+
+def semantic_match(title_1: str, title_2: str, similarity: float, threshold: float) -> int:
+    """The embedding score is required for every acceptance; rules only veto conflicts."""
+    return int(similarity >= threshold and not technical_incompatibility(title_1, title_2))
+
+
+@lru_cache(maxsize=1)
+def runtime_threshold() -> float:
+    """Use the evaluated development threshold without evaluating pairs on a user request."""
+    path = ROOT / "docs" / "matching_results.json"
+    if not path.exists():
+        raise MatchingModelError("Execute python -m backend.product_matching para calibrar o limiar antes de iniciar a aplicação.")
+    try:
+        result = json.loads(path.read_text(encoding="utf-8"))
+        threshold = float(result["threshold"])
+        if result.get("model") != MODEL_NAME or not 0 < threshold < 1:
+            raise ValueError
+        return threshold
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        raise MatchingModelError("O limiar salvo é inválido ou incompatível com o modelo atual. Recalcule a avaliação.") from exc
 
 
 @lru_cache(maxsize=1)
@@ -217,25 +263,31 @@ def evaluate_threshold() -> dict:
         return scores, labels, titles
 
     development_scores, development_labels, development_titles = partition_scores(development_ids)
-    best_threshold, best_f1, semantic_dev = 0.30, -1.0, None
-    # Match the notebook's 0.30–0.99 sweep and first-maximum tie behavior.
+    development_allowed = [not technical_incompatibility(left, right) for left, right in development_titles]
+    best_threshold, best_f1 = 0.30, -1.0
+    # Keep the first maximum, optimizing both classes on development pairs only.
     for step in range(30, 100):
         threshold = step / 100
-        predictions = [int(score >= threshold) for score in development_scores]
+        predictions = [int(score >= threshold and allowed)
+                       for score, allowed in zip(development_scores, development_allowed)]
         metrics = _metrics(development_labels, predictions)
-        if metrics["f1"] > best_f1:
-            best_threshold, best_f1, semantic_dev = threshold, metrics["f1"], metrics
+        if metrics["macro_f1"] > best_f1:
+            best_threshold, best_f1 = threshold, metrics["macro_f1"]
 
     def evaluate(scores: list[float], labels: list[int], titles: list[tuple[str, str]]) -> dict:
         semantic = [int(score >= best_threshold) for score in scores]
         hybrid = [classify_pair(left, right, score, best_threshold) for score, (left, right) in zip(scores, titles)]
-        return {"semantic": _metrics(labels, semantic), "hybrid": _metrics(labels, hybrid)}
+        ai = [semantic_match(left, right, score, best_threshold) for score, (left, right) in zip(scores, titles)]
+        rules = [int(bool(_identified_model_codes(left) & _identified_model_codes(right))
+                     and not technical_incompatibility(left, right)) for left, right in titles]
+        return {"semantic": _metrics(labels, semantic), "hybrid": _metrics(labels, hybrid),
+                "ai": _metrics(labels, ai), "rules_only": _metrics(labels, rules)}
 
     test_scores, test_labels, test_titles = partition_scores(test_ids)
     return {
         "model": MODEL_NAME,
         "similarity": "cosseno de embeddings normalizados",
-        "threshold_selection": "maximização de F1 semântico na divisão de desenvolvimento",
+        "threshold_selection": "maximização de F1 macro da decisão por IA no desenvolvimento",
         "threshold": best_threshold,
         "random_state": RANDOM_STATE,
         "test_fraction": TEST_FRACTION,
@@ -248,41 +300,22 @@ def evaluate_threshold() -> dict:
     }
 
 
-def _resolve_product(product: str, category: str, catalog: list[dict[str, str]]) -> dict[str, str] | None:
-    query = normalize_compact(product)
-    query_words = set(normalize_words(product).split())
-    matches = []
-    for row in catalog:
-        if category and category != "Todas as categorias" and row["categoria"] != category:
-            continue
-        brand = normalize_words(row["marca"])
-        model = normalize_compact(row["modelo"])
-        model_alias = _identified_model_codes(row["modelo"])
-        query_codes = _identified_model_codes(product)
-        has_brand = not brand or brand in query_words
-        exact_model = bool(model and model in query)
-        code_match = bool(model_alias & query_codes)
-        if has_brand and (exact_model or code_match):
-            matches.append(row)
-    return matches[0] if len(matches) == 1 else None
-
-
 def match_product(product: str, category: str = "", condition: str = "Novo") -> dict:
-    """Resolve one catalog product, embed the query, then return ranked eligible ads."""
+    """Retrieve from category candidates with embeddings, without label-based prefiltering."""
+    product = product.strip()
+    if not product or len(product) > 240:
+        raise ValueError("Informe uma descrição do produto com até 240 caracteres.")
     catalog = _read_csv(CATALOG_PATH)
     ads = _read_csv(ADS_PATH)
-    resolved = _resolve_product(product, category, catalog)
-    if not resolved:
-        return {"product": None, "listings": [], "reason": "Modelo não encontrado de forma inequívoca no catálogo."}
-
     eligible = [
         (index, row) for index, row in enumerate(ads)
-        if row["produto_id"] == resolved["produto_id"] and row["condicao"] == condition
+        if (not category or category == "Todas as categorias" or row["categoria"] == category)
+        and row["condicao"] == condition
     ]
     if not eligible:
-        return {"product": resolved, "listings": [], "reason": "Não há anúncios para este modelo e condição."}
+        return {"product": None, "listings": [], "reason": "Não há anúncios para esta categoria e condição.", "candidates": 0}
 
-    evaluation = evaluate_threshold()
+    threshold = runtime_threshold()
     try:
         query_vector = _load_model().encode(
             [product], convert_to_numpy=True, normalize_embeddings=True, show_progress_bar=False
@@ -293,22 +326,63 @@ def match_product(product: str, category: str = "", condition: str = "Novo") -> 
         raise MatchingModelError("Falha ao gerar o embedding do produto consultado.") from exc
 
     embeddings = _encoded_ads()
+    canonical_scores = np.asarray(_encoded_catalog() @ query_vector)
+    catalog_scores = {row["produto_id"]: float(score) for row, score in zip(catalog, canonical_scores)}
     listings = []
+    matched_ids = set()
+    rejected = []
+    product_scores = {}
     for index, row in eligible:
         similarity = float(np.dot(query_vector, embeddings[index]))
-        if classify_pair(product, row["titulo"], similarity, evaluation["threshold"]):
+        product_scores[row["produto_id"]] = max(product_scores.get(row["produto_id"], -1), similarity)
+        if semantic_match(product, row["titulo"], similarity, threshold):
+            matched_ids.add(row["produto_id"])
             listings.append({
                 "id": row["anuncio_id"], "titulo": row["titulo"], "loja": row["vendedor"],
                 "preco": float(row["preco_brl"]), "condicao": row["condicao"], "fonte": row["origem"],
                 "similaridade": similarity,
             })
+        else:
+            rejected.append({"titulo": row["titulo"], "similaridade": similarity,
+                             "reason": "Modelo, marca ou especificação incompatível" if technical_incompatibility(product, row["titulo"])
+                             else "Similaridade abaixo do limiar calibrado"})
     listings.sort(key=lambda row: (-row["similaridade"], row["preco"]))
-    reason = "" if listings else "Os anúncios ficaram abaixo do limiar de similaridade e das regras técnicas."
-    return {"product": resolved, "listings": listings, "reason": reason, "threshold": evaluation["threshold"]}
+    alternatives = []
+    for row in catalog:
+        if row["produto_id"] not in product_scores:
+            continue
+        # Both learned indexes contribute to the ordering; labels never bypass classification.
+        score = .7 * product_scores[row["produto_id"]] + .3 * catalog_scores[row["produto_id"]]
+        alternatives.append({"product_id": row["produto_id"], "brand": row["marca"], "model": row["modelo"],
+                             "query": row["marca"] + " " + row["modelo"], "similarity": score,
+                             "compatible": not technical_incompatibility(product, row["marca"] + " " + row["modelo"])})
+    alternatives.sort(key=lambda row: row["similarity"], reverse=True)
+    diagnostics = {"model": MODEL_NAME, "threshold": threshold, "candidates": len(eligible),
+                   "accepted": len(listings), "rejected": len(rejected),
+                   "best_similarity": listings[0]["similaridade"] if listings else None,
+                   "alternatives": alternatives[:3],
+                   "rejected_examples": sorted(rejected, key=lambda row: row["similaridade"], reverse=True)[:3],
+                   "method": "Embeddings multilíngues, cosseno e validação técnica; alternativas ordenadas por dois índices semânticos."}
+    # Labels summarize the results after retrieval and detect ambiguity for pricing.
+    resolved = next((row for row in catalog if row["produto_id"] in matched_ids), None) if len(matched_ids) == 1 else None
+    if len(matched_ids) > 1:
+        diagnostics.update(status="ambiguous", accepted=0, rejected=len(eligible), best_similarity=None)
+        return {"product": None, "listings": [], "reason": "A descrição corresponde a mais de um modelo. Informe modelo, capacidade e versão para comparar preços.",
+                "candidates": len(eligible), "threshold": threshold, "ambiguous": True, "ai": diagnostics}
+    reason = "" if listings else "A IA não encontrou equivalentes seguros. Confira marca, modelo e capacidade."
+    diagnostics["status"] = "matched" if resolved else "not_found"
+    return {"product": resolved, "listings": listings, "reason": reason,
+            "threshold": threshold, "candidates": len(eligible), "ai": diagnostics}
 
 
 def available_categories() -> list[str]:
     return sorted({row["categoria"] for row in _read_csv(CATALOG_PATH)})
+
+
+def available_products(category: str) -> list[dict[str, str]]:
+    """Return catalog products for a category, with model values and display labels."""
+    products = [row for row in _read_csv(CATALOG_PATH) if row["categoria"] == category]
+    return sorted(products, key=lambda row: (row["marca"], row["modelo"], row["variante"]))
 
 
 def available_conditions() -> list[str]:
@@ -316,4 +390,10 @@ def available_conditions() -> list[str]:
 
 
 if __name__ == "__main__":
-    print(json.dumps(evaluate_threshold(), ensure_ascii=False, indent=2))
+    output = json.dumps(evaluate_threshold(), ensure_ascii=False, indent=2)
+    target = ROOT / "docs" / "matching_results.json"
+    target.parent.mkdir(exist_ok=True)
+    temporary = target.with_suffix(".tmp")
+    temporary.write_text(output, encoding="utf-8")
+    temporary.replace(target)
+    print(output)

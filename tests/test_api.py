@@ -6,6 +6,11 @@ from backend.main import app
 
 
 class BackendApiTests(unittest.TestCase):
+    def test_matching_rejects_invalid_category_and_condition(self):
+        for params in ({"produto": "Logitech M185", "categoria": "Inválida"},
+                       {"produto": "Logitech M185", "condicao": "Inválida"}):
+            self.assertEqual(self.client.get('/anuncios/equivalentes', params=params).status_code, 422)
+
     @classmethod
     def setUpClass(cls):
         cls.client = TestClient(app)

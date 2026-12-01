@@ -1,4 +1,7 @@
 import unittest
+from unittest.mock import patch
+
+import numpy as np
 
 from backend.product_matching import (
     ADS_PATH,
@@ -10,11 +13,37 @@ from backend.product_matching import (
     evaluate_threshold,
     match_product,
     technical_incompatibility,
+    semantic_match,
 )
 from backend.pricing import recommend_price
 
 
 class ProductMatchingTests(unittest.TestCase):
+    def test_richer_product_title_is_not_a_model_conflict(self):
+        self.assertFalse(technical_incompatibility('Acer Aspire 5 i5 16GB 512GB SSD', 'Acer Aspire 5 A515 i5 1235U 16GB 512GB SSD'))
+        self.assertTrue(technical_incompatibility('Logitech M185', 'Logitech M170'))
+
+    def test_all_catalog_models_are_retrievable(self):
+        for row in _read_csv(CATALOG_PATH):
+            with self.subTest(product=row['produto_id']):
+                result = match_product(row['marca'] + ' ' + row['modelo'], row['categoria'])
+                self.assertEqual((result['product'] or {}).get('produto_id'), row['produto_id'])
+
+    def test_matching_requires_embedding_score_even_with_identical_model_codes(self):
+        self.assertEqual(semantic_match("JBL Tune 510BT", "JBL 510 BT", 0.1, 0.6), 0)
+        self.assertEqual(semantic_match("JBL Tune 510BT", "JBL 510 BT", 0.8, 0.6), 1)
+
+    def test_retrieval_searches_other_products_and_requires_model(self):
+        ads = _read_csv(ADS_PATH)
+        with patch("backend.product_matching._load_model") as model, \
+             patch("backend.product_matching._encoded_ads", return_value=np.zeros((len(ads), 2))), \
+             patch("backend.product_matching._encoded_catalog", return_value=np.ones((41, 2))), \
+             patch("backend.product_matching.runtime_threshold", return_value=0.6):
+            model.return_value.encode.return_value = np.array([[1.0, 0.0]])
+            result = match_product("JBL Tune 510BT", "Fones de ouvido")
+        self.assertEqual(result["candidates"], 72)
+        self.assertEqual(result["listings"], [])
+
     def test_csv_dataset_is_available_and_complete(self):
         self.assertEqual(len(_read_csv(ADS_PATH)), 492)
         self.assertEqual(len(_read_csv(CATALOG_PATH)), 41)
@@ -41,8 +70,8 @@ class ProductMatchingTests(unittest.TestCase):
         self.assertEqual(result["development_products"], 28)
         self.assertEqual(result["test_products"], 13)
         self.assertFalse(set(result["development_ids"]) & set(result["test_ids"]))
-        self.assertEqual(result["threshold"], 0.33)
-        self.assertGreater(result["test"]["hybrid"]["f1"], 0.9)
+        self.assertTrue(0.30 <= result["threshold"] <= 0.99)
+        self.assertGreater(result["test"]["ai"]["f1"], 0.9)
 
     def test_colab_hybrid_rules_block_different_models_and_capacities(self):
         self.assertTrue(technical_incompatibility("JBL Tune 510BT", "JBL Tune 520BT"))

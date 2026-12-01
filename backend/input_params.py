@@ -1,4 +1,4 @@
-"""Validate the frontend-to-Streamlit handoff without trusting URL values."""
+"""Shared product options and validation of legacy frontend input parameters."""
 
 from math import isfinite
 

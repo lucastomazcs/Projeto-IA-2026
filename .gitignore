@@ -3,6 +3,10 @@ __pycache__/
 .venv/
 venv/
 .env
+.streamlit/secrets.toml
+.runtime/
+web-server*.log
+launcher-test.log
 .env.*
 !.env.example
 .pytest_cache/

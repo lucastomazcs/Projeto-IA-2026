@@ -4,13 +4,13 @@ import pandas as pd
 # Localiza a pasta backend
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-# Fonte única do catálogo sintético usado também pelo Streamlit e pelo matching.
+# Fonte única do catálogo sintético compartilhado com a aplicação e o matching.
 CAMINHO_DATASET = BASE_DIR.parent / "data" / "sample" / "anuncios.csv"
 
 
 def carregar_anuncios():
     """
-    Lê os anúncios do CSV compartilhado com a aplicação Streamlit.
+    Lê os anúncios do CSV compartilhado com a aplicação web.
     """
 
     df = pd.read_csv(CAMINHO_DATASET)

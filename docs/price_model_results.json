@@ -1,0 +1,118 @@
+{
+  "version": "price-regression-v1",
+  "dataset_sha256": "358102e2b905c850e2ece1ea5f12e9ef36a86d46287ab95bab06e165690efe65",
+  "artifact_fingerprint": "0d0f2c647ccf84a1351d944aa1096f47fe5bd82d2aacb8d63b1e61e773d30b2f",
+  "sklearn_version": "1.9.1",
+  "synthetic": true,
+  "task": "Estimar preço de um anúncio sintético a partir de outros anúncios equivalentes; não otimiza vendas.",
+  "selection": "Menor MAPE no desenvolvimento; uso automático exige MAE e MAPE menores que mediana e média no desenvolvimento.",
+  "selected_model": "Extra Trees",
+  "adopted": true,
+  "features": [
+    "mean",
+    "std",
+    "q25",
+    "q75",
+    "low",
+    "high",
+    "n",
+    "category"
+  ],
+  "split": {
+    "train_ids": [
+      "P005",
+      "P008",
+      "P010",
+      "P012",
+      "P013",
+      "P015",
+      "P016",
+      "P017",
+      "P019",
+      "P021",
+      "P022",
+      "P023",
+      "P024",
+      "P029",
+      "P032",
+      "P033",
+      "P034",
+      "P035",
+      "P036",
+      "P037",
+      "P038",
+      "P039",
+      "P040"
+    ],
+    "development_ids": [
+      "P002",
+      "P004",
+      "P009",
+      "P011",
+      "P025",
+      "P026",
+      "P030",
+      "P031"
+    ],
+    "test_ids": [
+      "P001",
+      "P003",
+      "P006",
+      "P007",
+      "P014",
+      "P018",
+      "P020",
+      "P027",
+      "P028",
+      "P041"
+    ]
+  },
+  "counts": {
+    "train_products": 23,
+    "development_products": 8,
+    "test_products": 10,
+    "training_contexts": 828,
+    "development_predictions": 96,
+    "test_predictions": 120
+  },
+  "development": {
+    "candidates": {
+      "Ridge": {
+        "mae_brl": 70.4674,
+        "mape_percent": 7.3292
+      },
+      "Extra Trees": {
+        "mae_brl": 44.9755,
+        "mape_percent": 6.4054
+      }
+    },
+    "median": {
+      "mae_brl": 79.376,
+      "mape_percent": 8.4559
+    },
+    "mean": {
+      "mae_brl": 74.5867,
+      "mape_percent": 7.7887
+    }
+  },
+  "test": {
+    "model": {
+      "mae_brl": 31.143,
+      "mape_percent": 7.1925
+    },
+    "median": {
+      "mae_brl": 47.5258,
+      "mape_percent": 9.4129
+    },
+    "mean": {
+      "mae_brl": 43.7527,
+      "mape_percent": 8.4534
+    }
+  },
+  "limits": [
+    "Avaliação exploratória: o conjunto sintético já foi inspecionado durante o desenvolvimento.",
+    "Os comparáveis do produto de teste são contexto de entrada, sem incluir o anúncio alvo.",
+    "Pesos ajustados apenas nos produtos de treino; desenvolvimento escolhe o modelo e o critério de uso.",
+    "Não mede preço ideal, demanda, probabilidade de venda nem desempenho em dados reais."
+  ]
+}

@@ -1,6 +1,10 @@
 from fastapi import FastAPI
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pathlib import Path
 
 from backend.routes.anuncios import router as anuncios_router
+from backend.web_app import router as web_router
 
 
 # Criando a aplicação FastAPI
@@ -13,15 +17,13 @@ app = FastAPI(
 
 # Registrando as rotas dos anúncios
 app.include_router(anuncios_router)
+app.include_router(web_router)
 
 
 # Rota principal
 @app.get("/")
 def inicio():
-    return {
-        "mensagem": "API funcionando!",
-        "projeto": "Sistema de Análise de Concorrência"
-    }
+    return FileResponse(Path(__file__).resolve().parents[1] / "frontend" / "index.html")
 
 
 # Rota para verificar o funcionamento
@@ -31,3 +33,6 @@ def verificar_status():
         "status": "online",
         "mensagem": "Backend funcionando corretamente!"
     }
+
+
+app.mount("/", StaticFiles(directory=Path(__file__).resolve().parents[1] / "frontend"), name="frontend")
